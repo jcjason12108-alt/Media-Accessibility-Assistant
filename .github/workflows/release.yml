@@ -1,0 +1,31 @@
+name: Package WordPress release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+      - name: Lint plugin
+        run: php -l media-accessibility-assistant.php
+      - name: Package plugin
+        run: |
+          mkdir -p build/media-accessibility-assistant
+          cp media-accessibility-assistant.php README.md build/media-accessibility-assistant/
+          cd build
+          zip -r ../media-accessibility-assistant.zip media-accessibility-assistant
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" media-accessibility-assistant.zip --title "${GITHUB_REF_NAME}" --generate-notes

@@ -1,0 +1,47 @@
+# Media Accessibility Assistant
+
+A standalone WordPress plugin that fills missing image metadata over time. It never renames, moves, deletes, or replaces media files, and never changes media URLs or links in posts.
+
+## What it does
+
+- Scans existing JPEG, PNG, WebP, and GIF attachments in batches, one image per scheduled run.
+- Prioritizes newly uploaded images while the existing library is still processing.
+- Generates alternative text, caption, description, and separate **Media Tags** with one OpenAI vision request per image.
+- Writes only to empty fields. Existing metadata is never overwritten by the worker.
+- Sends uncertain images (charts, diagrams, text-heavy images, functional icons, possibly decorative images) to an accessible review screen. Administrators decide whether a decorative image should have empty alt text.
+- Keeps a before/after snapshot for a safe restore. Restore is refused if someone edited the metadata after the plugin saved it.
+- Retries temporary failures up to three times; remaining failures can be retried from the dashboard.
+- Supports WordPress's normal plugin updater through public GitHub releases.
+
+## Install
+
+1. Download `media-accessibility-assistant.zip` from the [latest release](https://github.com/jcjason12108-alt/Media-Accessibility-Assistant/releases/latest).
+2. In WordPress, open **Plugins → Add New → Upload Plugin**, upload the ZIP, and activate.
+3. Open **Media → Image Review**. Enter an OpenAI API key and choose the model, interval, fields, and approval mode. The key is saved in a non-autoloaded WordPress option and is never displayed again. Alternatively, define `MAA_OPENAI_API_KEY` in `wp-config.php`.
+4. Select **Start / Resume**. The plugin begins scanning the existing library and then continues with new uploads. It stops scheduling work after the backlog is complete and remains ready for new uploads.
+
+The default model is **GPT-5.4 mini**. **GPT-5.4 nano** is available as a lower-cost option. The API key is only sent from the server to `https://api.openai.com/v1/responses`. Each request sends a temporary JPEG preview at most 1024 pixels on either side, the image title, and the title of a published parent post when available. The temporary preview is deleted after the request is built. The plugin does not send draft or private post content. OpenAI usage is billed separately from WordPress and ChatGPT.
+
+## Scheduling
+
+The default interval is five minutes. WordPress's built-in WP-Cron is traffic-driven: if the site receives no visits, processing may run late. For predictable timing on a quiet site, set up a server cron to invoke `wp-cron.php` at least once per minute, and configure WordPress cron according to your host's instructions. The plugin does not change global cron settings.
+
+## Updates
+
+The `Update URI` plugin header points to this repository. WordPress checks the latest public GitHub release and downloads its `media-accessibility-assistant.zip` asset when a newer version is available. Enable **auto-updates** for this plugin in WordPress's Plugins screen if you want unattended code updates. The updater does not touch attachments or metadata.
+
+## Accessibility notes
+
+Alt text should communicate an image's purpose in its page context. AI suggestions can be wrong. A decorative image should use an intentional empty alt attribute; only a human editor can make that judgment reliably. Complex charts and diagrams may need a longer description in the page content. This plugin flags those cases for review. It does not rewrite alt attributes already embedded directly in post content or blocks; audit those separately.
+
+## Privacy and safety
+
+- Only administrators can change settings or approve suggestions. All actions use WordPress nonces.
+- The API key never appears in the review page HTML or GitHub repository.
+- The queue and change snapshots are stored in a dedicated database table.
+- Deactivation cancels scheduled work. Reactivation preserves settings, queued jobs, and saved metadata.
+- This plugin adds only its own settings, queue, and media-tag taxonomy. It does not change other plugin, theme, media, or WordPress settings.
+
+## Releasing
+
+Push a version bump in the plugin header and `MAA_Plugin::VERSION`, then tag `vX.Y.Z`. The GitHub Actions release workflow builds the ZIP with the correct top-level directory and attaches it to the GitHub release. The first release may also be created with the same ZIP manually.
