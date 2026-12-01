@@ -4,7 +4,7 @@ A standalone WordPress plugin that fills missing image metadata over time. It ne
 
 ## What it does
 
-- Scans existing JPEG, PNG, WebP, and GIF attachments in batches, one image per scheduled run.
+- Scans existing image attachments in batches, one image per scheduled run. Formats the site's WordPress image editor cannot open are shown as failures for review.
 - Prioritizes newly uploaded images while the existing library is still processing.
 - Generates alternative text, caption, description, and separate **Media Tags** with one OpenAI vision request per image.
 - Writes only to empty fields. Existing metadata is never overwritten by the worker.

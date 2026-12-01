@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Media Accessibility Assistant
  * Description: Paces AI metadata updates for existing and newly uploaded images, with accessibility review and no file or URL changes.
- * Version: 1.0.0
+ * Version: 1.0.1
  * Requires at least: 6.3
  * Requires PHP: 7.4
  * Author: Jason Cox
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class MAA_Plugin {
-	const VERSION = '1.0.0';
+	const VERSION = '1.0.1';
 	const REPO = 'jcjason12108-alt/Media-Accessibility-Assistant';
 	const OPTION = 'maa_settings';
 	const KEY_OPTION = 'maa_openai_key';
@@ -225,7 +225,7 @@ final class MAA_Plugin {
 		global $wpdb;
 		$cursor = absint( get_option( self::CURSOR_OPTION, 0 ) );
 		$ids = $wpdb->get_col( $wpdb->prepare(
-			"SELECT ID FROM {$wpdb->posts} WHERE ID > %d AND post_type='attachment' AND post_mime_type IN ('image/jpeg','image/png','image/webp','image/gif') ORDER BY ID ASC LIMIT 100",
+			"SELECT ID FROM {$wpdb->posts} WHERE ID > %d AND post_type='attachment' AND post_status='inherit' AND post_mime_type LIKE 'image/%%' ORDER BY ID ASC LIMIT 100",
 			$cursor
 		) );
 		foreach ( $ids as $id ) {
