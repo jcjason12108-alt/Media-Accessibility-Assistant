@@ -7,6 +7,7 @@ A standalone WordPress plugin that fills missing image metadata over time. It ne
 - Scans existing image attachments in batches, one image per scheduled run. Formats the site's WordPress image editor cannot open are shown as failures for review.
 - The dashboard shows the full image count, how many have been scanned into the rolling queue, and how many have yet to be queued. The pending count is only the current queue, not the whole library.
 - A count badge appears beside **Media → Image Review** when suggestions require human review. The count has a screen-reader label.
+- Review cards have checkboxes and a select-all control for the current page, so administrators can approve up to 20 selected suggestions at once. Empty suggested alt text requires individual review.
 - Prioritizes newly uploaded images while the existing library is still processing.
 - Generates alternative text, caption, description, and separate **Media Tags** with one OpenAI vision request per image.
 - Writes only to empty fields. Existing metadata is never overwritten by the worker.

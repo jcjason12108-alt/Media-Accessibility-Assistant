@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Media Accessibility Assistant
  * Description: Paces AI metadata updates for existing and newly uploaded images, with accessibility review and no file or URL changes.
- * Version: 1.0.5
+ * Version: 1.0.6
  * Requires at least: 6.3
  * Requires PHP: 7.4
  * Author: Jason Cox
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class MAA_Plugin {
-	const VERSION = '1.0.5';
+	const VERSION = '1.0.6';
 	const REPO = 'jcjason12108-alt/Media-Accessibility-Assistant';
 	const OPTION = 'maa_settings';
 	const KEY_OPTION = 'maa_openai_key';
@@ -32,6 +32,7 @@ final class MAA_Plugin {
 		add_action( 'admin_post_maa_save', array( __CLASS__, 'save_settings' ) );
 		add_action( 'admin_post_maa_control', array( __CLASS__, 'control' ) );
 		add_action( 'admin_post_maa_review', array( __CLASS__, 'review' ) );
+		add_action( 'admin_post_maa_bulk_review', array( __CLASS__, 'bulk_review' ) );
 		add_action( 'add_attachment', array( __CLASS__, 'new_attachment' ) );
 		add_action( self::CRON_HOOK, array( __CLASS__, 'work' ) );
 		add_filter( 'update_plugins_github.com', array( __CLASS__, 'github_update' ), 10, 4 );
@@ -620,6 +621,31 @@ final class MAA_Plugin {
 		self::redirect( 'No action taken.' );
 	}
 
+	public static function bulk_review() {
+		self::require_admin( 'maa_bulk_review' );
+		$posted = isset( $_POST['attachment_ids'] ) && is_array( $_POST['attachment_ids'] ) ? wp_unslash( $_POST['attachment_ids'] ) : array();
+		$ids = array_values( array_unique( array_filter( array_map( 'absint', array_filter( $posted, 'is_scalar' ) ) ) ) );
+		if ( ! $ids ) {
+			self::redirect( 'Select at least one image to approve.' );
+		}
+		if ( count( $ids ) > 20 ) {
+			self::redirect( 'Select up to 20 images on the current page.' );
+		}
+		global $wpdb;
+		$approved = 0;
+		$remaining = 0;
+		foreach ( $ids as $id ) {
+			$row = $wpdb->get_row( $wpdb->prepare( 'SELECT status, suggestions FROM ' . self::table() . ' WHERE attachment_id=%d', $id ) );
+			$values = $row && 'review' === $row->status ? json_decode( $row->suggestions, true ) : null;
+			if ( ! is_array( $values ) || ! isset( $values['alt'], $values['tags'] ) || ! is_array( $values['tags'] ) || ! self::apply( $id, $values ) ) {
+				++$remaining;
+				continue;
+			}
+			++$approved;
+		}
+		self::redirect( sprintf( '%d approved and saved; %d still need individual review.', $approved, $remaining ) );
+	}
+
 	public static function page() {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
@@ -682,6 +708,14 @@ final class MAA_Plugin {
 			echo '<a class="button ' . ( $filter === $value ? 'button-primary' : '' ) . '" href="' . esc_url( add_query_arg( array( 'page' => 'maa-review', 'status' => $value ), admin_url( 'upload.php' ) ) ) . '">' . esc_html( $label ) . '</a> ';
 		}
 		echo '</p>';
+		if ( 'review' === $filter && $rows ) {
+			echo '<form id="maa-bulk-form" method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+			wp_nonce_field( 'maa_bulk_review' );
+			echo '<input type="hidden" name="action" value="maa_bulk_review">';
+			echo '<p><strong>Bulk approval:</strong> Check each suggestion and review note before selecting it. Selected suggestions are saved as shown, only into empty fields. Images with no suggested alt text need individual review.</p>';
+			echo '<p><label><input id="maa-select-page" type="checkbox"> Select all eligible images on this page</label> <button class="button button-primary" type="submit">Approve selected</button></p></form>';
+			echo '<script>document.getElementById("maa-select-page").addEventListener("change",function(){document.querySelectorAll("input[name=\'attachment_ids[]\'][form=\'maa-bulk-form\']").forEach(function(box){box.checked=document.getElementById("maa-select-page").checked;});});</script>';
+		}
 		foreach ( $rows as $row ) {
 			$id = (int) $row->attachment_id;
 			$post = get_post( $id );
@@ -699,6 +733,13 @@ final class MAA_Plugin {
 					echo '<p><strong>Review note:</strong> ' . esc_html( $v['notes'] ) . '</p>';
 				}
 				if ( 'review' === $row->status ) {
+					$needs_alt = in_array( 'alt', self::missing_fields( $id ), true );
+					if ( ! $needs_alt || ! empty( $v['alt'] ) ) {
+						$selection_label = sprintf( 'Select %s for bulk approval', get_the_title( $id ) ?: 'image #' . $id );
+						echo '<p><label><input type="checkbox" name="attachment_ids[]" value="' . esc_attr( $id ) . '" form="maa-bulk-form" aria-label="' . esc_attr( $selection_label ) . '"> Select for bulk approval</label></p>';
+					} else {
+						echo '<p><em>Add alt text or mark this image decorative before approving it.</em></p>';
+					}
 					echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 					wp_nonce_field( 'maa_review' );
 					echo '<input type="hidden" name="action" value="maa_review"><input type="hidden" name="attachment_id" value="' . esc_attr( $id ) . '">';
