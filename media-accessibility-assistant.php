@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Media Accessibility Assistant
  * Description: Paces AI metadata updates for existing and newly uploaded images, with accessibility review and no file or URL changes.
- * Version: 1.0.2
+ * Version: 1.0.3
  * Requires at least: 6.3
  * Requires PHP: 7.4
  * Author: Jason Cox
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class MAA_Plugin {
-	const VERSION = '1.0.2';
+	const VERSION = '1.0.3';
 	const REPO = 'jcjason12108-alt/Media-Accessibility-Assistant';
 	const OPTION = 'maa_settings';
 	const KEY_OPTION = 'maa_openai_key';
@@ -127,7 +127,15 @@ final class MAA_Plugin {
 	}
 
 	public static function menu() {
-		add_media_page( 'Media Accessibility Assistant', 'Image Review', 'manage_options', 'maa-review', array( __CLASS__, 'page' ) );
+		global $wpdb;
+		$review_count = (int) $wpdb->get_var( "SELECT COUNT(*) FROM " . self::table() . " WHERE status='review'" );
+		$menu_title = 'Image Review';
+		if ( $review_count ) {
+			$shown_count = $review_count > 99 ? '99+' : (string) $review_count;
+			$spoken_count = sprintf( _n( '%d image needs review', '%d images need review', $review_count, 'media-accessibility-assistant' ), $review_count );
+			$menu_title .= ' <span class="awaiting-mod count-' . esc_attr( min( $review_count, 99 ) ) . '"><span class="pending-count" aria-hidden="true">' . esc_html( $shown_count ) . '</span></span><span class="screen-reader-text">' . esc_html( $spoken_count ) . '</span>';
+		}
+		add_media_page( 'Media Accessibility Assistant', $menu_title, 'manage_options', 'maa-review', array( __CLASS__, 'page' ) );
 	}
 
 	private static function redirect( $message ) {
