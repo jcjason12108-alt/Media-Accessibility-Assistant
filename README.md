@@ -32,6 +32,8 @@ The default interval is five minutes. WordPress's built-in WP-Cron is traffic-dr
 
 The `Update URI` plugin header points to this repository. WordPress checks the latest public GitHub release and downloads its `media-accessibility-assistant.zip` asset when a newer version is available. Enable **auto-updates** for this plugin in WordPress's Plugins screen if you want unattended code updates. The updater does not touch attachments or metadata.
 
+The ZIP always installs under `wp-content/plugins/media-accessibility-assistant/`. If an earlier copy was installed under a different folder name, install the release ZIP and activate the canonical copy before using auto-updates. Settings and queued jobs are preserved on deactivation and reactivation.
+
 ## Accessibility notes
 
 Alt text should communicate an image's purpose in its page context. AI suggestions can be wrong. A decorative image should use an intentional empty alt attribute; only a human editor can make that judgment reliably. Complex charts and diagrams may need a longer description in the page content. This plugin flags those cases for review. It does not rewrite alt attributes already embedded directly in post content or blocks; audit those separately.

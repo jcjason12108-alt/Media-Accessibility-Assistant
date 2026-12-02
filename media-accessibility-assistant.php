@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Media Accessibility Assistant
  * Description: Paces AI metadata updates for existing and newly uploaded images, with accessibility review and no file or URL changes.
- * Version: 1.0.3
+ * Version: 1.0.4
  * Requires at least: 6.3
  * Requires PHP: 7.4
  * Author: Jason Cox
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class MAA_Plugin {
-	const VERSION = '1.0.3';
+	const VERSION = '1.0.4';
 	const REPO = 'jcjason12108-alt/Media-Accessibility-Assistant';
 	const OPTION = 'maa_settings';
 	const KEY_OPTION = 'maa_openai_key';
@@ -740,22 +740,30 @@ final class MAA_Plugin {
 		return $release;
 	}
 
+	private static function release_package( $release ) {
+		foreach ( $release['assets'] ?? array() as $asset ) {
+			if ( 'media-accessibility-assistant.zip' === ( $asset['name'] ?? '' ) ) {
+				return esc_url_raw( $asset['browser_download_url'] ?? '' );
+			}
+		}
+		return '';
+	}
+
 	public static function github_update( $update, $plugin_data, $plugin_file, $locales ) {
 		if ( plugin_basename( __FILE__ ) !== $plugin_file ) {
 			return $update;
 		}
+		// WordPress keeps the installed path when updating. A different ZIP root would orphan it.
+		if ( 'media-accessibility-assistant' !== dirname( $plugin_file ) ) {
+			return false;
+		}
 		$release = self::release();
 		$version = ltrim( $release['tag_name'] ?? '', 'v' );
-		$package = '';
-		foreach ( $release['assets'] ?? array() as $asset ) {
-			if ( 'media-accessibility-assistant.zip' === ( $asset['name'] ?? '' ) ) {
-				$package = $asset['browser_download_url'] ?? '';
-			}
-		}
+		$package = self::release_package( $release );
 		if ( ! $package || ! $version || ! version_compare( $version, self::VERSION, '>' ) ) {
 			return false;
 		}
-		return array( 'slug' => 'media-accessibility-assistant', 'version' => $version, 'package' => esc_url_raw( $package ), 'url' => 'https://github.com/' . self::REPO . '/releases/latest', 'requires' => '6.3', 'requires_php' => '7.4' );
+		return array( 'slug' => 'media-accessibility-assistant', 'version' => $version, 'package' => $package, 'url' => 'https://github.com/' . self::REPO . '/releases/latest', 'requires' => '6.3', 'requires_php' => '7.4' );
 	}
 
 	public static function plugin_info( $result, $action, $args ) {
@@ -769,7 +777,7 @@ final class MAA_Plugin {
 			'version' => $version, 'author' => 'Jason Cox',
 			'homepage' => 'https://github.com/' . self::REPO,
 			'sections' => array( 'description' => 'Paced accessibility metadata for WordPress images. Never renames or changes media URLs.' ),
-			'download_link' => 'https://github.com/' . self::REPO . '/releases/latest',
+			'download_link' => self::release_package( $release ),
 		) ;
 	}
 }
