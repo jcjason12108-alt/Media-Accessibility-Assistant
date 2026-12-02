@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Media Accessibility Assistant
  * Description: Paces AI metadata updates for existing and newly uploaded images, with accessibility review and no file or URL changes.
- * Version: 1.0.4
+ * Version: 1.0.5
  * Requires at least: 6.3
  * Requires PHP: 7.4
  * Author: Jason Cox
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class MAA_Plugin {
-	const VERSION = '1.0.4';
+	const VERSION = '1.0.5';
 	const REPO = 'jcjason12108-alt/Media-Accessibility-Assistant';
 	const OPTION = 'maa_settings';
 	const KEY_OPTION = 'maa_openai_key';
@@ -107,6 +107,8 @@ final class MAA_Plugin {
 		if ( false === get_option( self::SCAN_DONE_OPTION, false ) ) {
 			add_option( self::SCAN_DONE_OPTION, 0, '', false );
 		}
+		// Deactivation clears the cron event; restore it for an unpaused queue.
+		self::schedule( 10 );
 	}
 
 	public static function deactivate() {
