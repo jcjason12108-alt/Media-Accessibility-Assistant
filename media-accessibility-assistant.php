@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Media Accessibility Assistant
  * Description: Paces AI metadata updates for existing and newly uploaded images, with accessibility review and no file or URL changes.
- * Version: 1.0.7
+ * Version: 1.0.8
  * Requires at least: 6.3
  * Requires PHP: 7.4
  * Author: Jason Cox
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class MAA_Plugin {
-	const VERSION = '1.0.7';
+	const VERSION = '1.0.8';
 	const REPO = 'jcjason12108-alt/Media-Accessibility-Assistant';
 	const OPTION = 'maa_settings';
 	const KEY_OPTION = 'maa_openai_key';
@@ -126,7 +126,7 @@ final class MAA_Plugin {
 			'public' => false,
 			'show_ui' => true,
 			'show_admin_column' => true,
-			'show_in_rest' => true,
+			'show_in_rest' => false,
 			'rewrite' => false,
 			'hierarchical' => false,
 		) );
@@ -787,9 +787,14 @@ final class MAA_Plugin {
 	}
 
 	private static function release_package( $release ) {
+		$tag = $release['tag_name'] ?? '';
+		if ( ! is_string( $tag ) || ! preg_match( '/^v[0-9]+\.[0-9]+\.[0-9]+$/D', $tag ) ) {
+			return '';
+		}
+		$expected_url = 'https://github.com/' . self::REPO . '/releases/download/' . $tag . '/media-accessibility-assistant.zip';
 		foreach ( $release['assets'] ?? array() as $asset ) {
-			if ( 'media-accessibility-assistant.zip' === ( $asset['name'] ?? '' ) ) {
-				return esc_url_raw( $asset['browser_download_url'] ?? '' );
+			if ( 'media-accessibility-assistant.zip' === ( $asset['name'] ?? '' ) && $expected_url === ( $asset['browser_download_url'] ?? '' ) ) {
+				return esc_url_raw( $expected_url );
 			}
 		}
 		return '';

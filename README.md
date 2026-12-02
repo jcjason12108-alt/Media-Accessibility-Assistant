@@ -10,6 +10,7 @@ A standalone WordPress plugin that fills missing image metadata over time. It ne
 - Review cards have checkboxes and a select-all control for the current page, so administrators can approve up to 20 selected suggestions at once. Empty suggested alt text requires individual review.
 - Prioritizes newly uploaded images while the existing library is still processing.
 - Generates alternative text, caption, description, and separate **Media Tags** with one OpenAI vision request per image.
+- Media Tags stay in WordPress administration and are not exposed through a public REST taxonomy endpoint.
 - Writes only to empty fields. Existing metadata is never overwritten by the worker.
 - Sends uncertain images (charts, diagrams, text-heavy images, functional icons, possibly decorative images) to an accessible review screen. Administrators decide whether a decorative image should have empty alt text.
 - Keeps a before/after snapshot for a safe restore. Restore is refused if someone edited the metadata after the plugin saved it.
@@ -36,6 +37,8 @@ The `Update URI` plugin header points to this repository. WordPress checks the l
 The plugin's row on **Plugins** includes **Check for updates**. It refreshes the GitHub release and WordPress update check, then shows whether an update is available. Checking does not install anything.
 
 The ZIP always installs under `wp-content/plugins/media-accessibility-assistant/`. If an earlier copy was installed under a different folder name, install the release ZIP and activate the canonical copy before using auto-updates. Settings and queued jobs are preserved on deactivation and reactivation.
+
+The updater accepts only the versioned ZIP asset URL for this repository. The release workflow pins its build actions to specific commits.
 
 ## Accessibility notes
 
