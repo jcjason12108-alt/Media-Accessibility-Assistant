@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Media Accessibility Assistant
  * Description: Paces AI metadata updates for existing and newly uploaded images, with accessibility review and no file or URL changes.
- * Version: 1.0.8
+ * Version: 1.1.0
  * Requires at least: 6.3
  * Requires PHP: 7.4
  * Author: Jason Cox
@@ -14,8 +14,10 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/maa-providers.php';
+
 final class MAA_Plugin {
-	const VERSION = '1.0.8';
+	const VERSION = '1.1.0';
 	const REPO = 'jcjason12108-alt/Media-Accessibility-Assistant';
 	const OPTION = 'maa_settings';
 	const KEY_OPTION = 'maa_openai_key';
@@ -27,9 +29,12 @@ final class MAA_Plugin {
 	const TAXONOMY = 'maa_media_tag';
 
 	public static function boot() {
+		add_action( 'init', array( __CLASS__, 'migrate_settings' ), 1 );
 		add_action( 'init', array( __CLASS__, 'taxonomy' ) );
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
 		add_action( 'admin_post_maa_save', array( __CLASS__, 'save_settings' ) );
+		add_action( 'wp_ajax_maa_models', array( __CLASS__, 'ajax_models' ) );
+		add_action( 'admin_post_maa_test_model', array( __CLASS__, 'test_model' ) );
 		add_action( 'admin_post_maa_control', array( __CLASS__, 'control' ) );
 		add_action( 'admin_post_maa_review', array( __CLASS__, 'review' ) );
 		add_action( 'admin_post_maa_bulk_review', array( __CLASS__, 'bulk_review' ) );
@@ -49,8 +54,10 @@ final class MAA_Plugin {
 
 	private static function defaults() {
 		return array(
+			'provider' => 'openai',
 			'model' => 'gpt-5.4-mini',
-			'interval' => 5,
+			'interval_seconds' => 60,
+			'custom_base' => '',
 			'auto_apply' => 1,
 			'paused' => 1,
 			'alt' => 1,
@@ -61,7 +68,25 @@ final class MAA_Plugin {
 	}
 
 	private static function settings() {
-		return array_merge( self::defaults(), (array) get_option( self::OPTION, array() ) );
+		$saved = (array) get_option( self::OPTION, array() );
+		// Keep the cadence chosen in versions that stored whole minutes.
+		if ( ! isset( $saved['interval_seconds'] ) && isset( $saved['interval'] ) ) {
+			// Five minutes was the old default; adopt the new one-minute default.
+			$saved['interval_seconds'] = 5 === (int) $saved['interval'] ? 60 : min( 3600, max( 30, (int) $saved['interval'] * MINUTE_IN_SECONDS ) );
+		}
+		return array_merge( self::defaults(), $saved );
+	}
+
+	public static function migrate_settings() {
+		$saved = get_option( self::OPTION, false );
+		if ( ! is_array( $saved ) || isset( $saved['interval_seconds'] ) ) {
+			return;
+		}
+		$settings = self::settings();
+		unset( $settings['interval'] );
+		update_option( self::OPTION, $settings, false );
+		wp_clear_scheduled_hook( self::CRON_HOOK );
+		self::schedule();
 	}
 
 	private static function limit( $value, $length ) {
@@ -69,10 +94,7 @@ final class MAA_Plugin {
 	}
 
 	private static function key() {
-		if ( defined( 'MAA_OPENAI_API_KEY' ) && MAA_OPENAI_API_KEY ) {
-			return (string) MAA_OPENAI_API_KEY;
-		}
-		return (string) get_option( self::KEY_OPTION, '' );
+		return MAA_Providers::key( self::settings()['provider'] );
 	}
 
 	private static function constant_key_active() {
@@ -160,28 +182,91 @@ final class MAA_Plugin {
 		self::require_admin( 'maa_save' );
 		$old = self::settings();
 		$posted = isset( $_POST['maa'] ) && is_array( $_POST['maa'] ) ? wp_unslash( $_POST['maa'] ) : array();
-		$model = isset( $posted['model'] ) ? sanitize_text_field( $posted['model'] ) : $old['model'];
-		$allowed = array( 'gpt-5.4-mini', 'gpt-5.4-nano' );
-		if ( ! in_array( $model, $allowed, true ) ) {
-			$model = $old['model'];
+		$provider = isset( $posted['provider'] ) ? sanitize_key( $posted['provider'] ) : $old['provider'];
+		if ( ! isset( MAA_Providers::names()[ $provider ] ) ) {
+			self::redirect( 'Choose a supported provider.' );
+		}
+		$model = isset( $posted['model'] ) && is_string( $posted['model'] ) ? sanitize_text_field( $posted['model'] ) : '';
+		if ( strlen( $model ) > 160 || ( $model && ! preg_match( '/^[A-Za-z0-9._:\/-]+$/', $model ) ) ) {
+			self::redirect( 'Choose a valid model.' );
+		}
+		$interval = isset( $posted['interval_seconds'] ) && is_scalar( $posted['interval_seconds'] ) ? (int) $posted['interval_seconds'] : 60;
+		if ( $interval < 30 || $interval > 3600 || 0 !== $interval % 30 ) {
+			self::redirect( 'Choose an interval from 30 seconds to 60 minutes in 30-second steps.' );
+		}
+		$custom_base = isset( $posted['custom_base'] ) && is_string( $posted['custom_base'] ) ? trim( $posted['custom_base'] ) : $old['custom_base'];
+		if ( 'custom' === $provider && ! MAA_Providers::custom_base( $custom_base ) ) {
+			self::redirect( 'The custom provider needs a public HTTPS API base URL.' );
+		}
+		$previous_key = MAA_Providers::key( $provider );
+		$keys_result = MAA_Providers::save_keys( $posted );
+		if ( is_wp_error( $keys_result ) ) {
+			self::redirect( $keys_result->get_error_message() );
 		}
 		$settings = $old;
+		$settings['provider'] = $provider;
 		$settings['model'] = $model;
-		$settings['interval'] = min( 60, max( 1, absint( $posted['interval'] ?? 5 ) ) );
+		$settings['interval_seconds'] = $interval;
+		$settings['custom_base'] = $custom_base;
+		unset( $settings['interval'] );
 		foreach ( array( 'alt', 'caption', 'description', 'tags', 'auto_apply' ) as $field ) {
 			$settings[ $field ] = empty( $posted[ $field ] ) ? 0 : 1;
 		}
-		update_option( self::OPTION, $settings, false );
-		if ( ! empty( $posted['delete_key'] ) && ! self::constant_key_active() ) {
-			delete_option( self::KEY_OPTION );
-		} elseif ( ! empty( $posted['api_key'] ) && ! self::constant_key_active() ) {
-			$key = trim( (string) $posted['api_key'] );
-			if ( ! preg_match( '/^sk-[A-Za-z0-9_-]{20,}$/', $key ) ) {
-				self::redirect( 'Settings saved. The API key format was not accepted.' );
-			}
-			update_option( self::KEY_OPTION, $key, false );
+		$selection_changed = $model !== $old['model'] || $provider !== $old['provider'] || MAA_Providers::key( $provider ) !== $previous_key || ( 'custom' === $provider && $custom_base !== $old['custom_base'] );
+		if ( ! $model || ! MAA_Providers::key( $provider ) || $selection_changed ) {
+			$settings['paused'] = 1;
 		}
-		self::redirect( 'Settings saved.' );
+		update_option( self::OPTION, $settings, false );
+		if ( $model && ( $model !== $old['model'] || $provider !== $old['provider'] ) ) {
+			delete_option( 'maa_model_notice' );
+		}
+		wp_clear_scheduled_hook( self::CRON_HOOK );
+		self::schedule();
+		self::redirect( $settings['paused'] ? 'Settings saved. Test the chosen model, then use Start / Resume to continue.' : 'Settings saved. Next image scheduled at the chosen interval.' );
+	}
+
+	public static function ajax_models() {
+		if ( ! current_user_can( 'manage_options' ) || ! check_ajax_referer( 'maa_models', 'nonce', false ) ) {
+			wp_send_json_error( 'Not authorized.', 403 );
+		}
+		$provider = isset( $_POST['provider'] ) ? sanitize_key( wp_unslash( $_POST['provider'] ) ) : '';
+		if ( ! isset( MAA_Providers::names()[ $provider ] ) ) {
+			wp_send_json_error( 'Unsupported provider.', 400 );
+		}
+		$settings = self::settings();
+		if ( isset( $_POST['custom_base'] ) && is_string( $_POST['custom_base'] ) ) {
+			$settings['custom_base'] = trim( wp_unslash( $_POST['custom_base'] ) );
+		}
+		$key = isset( $_POST['key'] ) && is_string( $_POST['key'] ) ? trim( wp_unslash( $_POST['key'] ) ) : '';
+		if ( strlen( $key ) > 512 || preg_match( '/[\x00-\x20\x7f]/', $key ) ) {
+			wp_send_json_error( 'Invalid key.', 400 );
+		}
+		$models = MAA_Providers::models( $provider, $settings, ! empty( $_POST['refresh'] ), $key );
+		if ( is_wp_error( $models ) ) {
+			wp_send_json_error( $models->get_error_message(), 400 );
+		}
+		$items = array();
+		foreach ( $models as $id => $label ) {
+			$items[] = array( 'id' => $id, 'label' => $label, 'recommended' => MAA_Providers::recommended( $provider, $id ) );
+		}
+		wp_send_json_success( $items );
+	}
+
+	public static function test_model() {
+		self::require_admin( 'maa_test_model' );
+		$s = self::settings();
+		if ( ! self::key() || ! $s['model'] ) {
+			self::redirect( 'Save a provider key and model before testing.' );
+		}
+		global $wpdb;
+		$ids = $wpdb->get_col( "SELECT ID FROM {$wpdb->posts} WHERE post_type='attachment' AND post_mime_type IN ('image/jpeg','image/png','image/webp') ORDER BY ID DESC LIMIT 20" );
+		foreach ( $ids as $id ) {
+			if ( is_readable( get_attached_file( $id ) ) ) {
+				$result = self::generate( (int) $id, array( 'alt', 'caption', 'description', 'tags' ) );
+				self::redirect( is_wp_error( $result ) ? 'Model test failed: ' . $result->get_error_message() : 'Model test passed. No image metadata was changed.' );
+			}
+		}
+		self::redirect( 'No readable image is available for a model test.' );
 	}
 
 	public static function control() {
@@ -189,8 +274,12 @@ final class MAA_Plugin {
 		$action = isset( $_POST['maa_action'] ) ? sanitize_key( wp_unslash( $_POST['maa_action'] ) ) : '';
 		$settings = self::settings();
 		if ( 'start' === $action ) {
-			if ( ! self::key() ) {
-				self::redirect( 'Add an API key before starting.' );
+			if ( ! self::key() || ! $settings['model'] ) {
+				self::redirect( 'Save a provider key and choose a model before starting.' );
+			}
+			$models = MAA_Providers::models( $settings['provider'], $settings, true );
+			if ( is_wp_error( $models ) || ! isset( $models[ $settings['model'] ] ) ) {
+				self::redirect( is_wp_error( $models ) ? $models->get_error_message() : 'The selected model is no longer offered. Choose another model.' );
 			}
 			$settings['paused'] = 0;
 			update_option( self::OPTION, $settings, false );
@@ -223,7 +312,7 @@ final class MAA_Plugin {
 		}
 		self::enqueue( $attachment_id, 'upload' );
 		if ( ! self::settings()['paused'] && self::key() ) {
-			self::schedule( 120 );
+			self::schedule();
 		}
 	}
 
@@ -261,13 +350,21 @@ final class MAA_Plugin {
 		if ( $settings['paused'] || ! self::key() || wp_next_scheduled( self::CRON_HOOK ) ) {
 			return;
 		}
-		$delay = null === $delay ? (int) $settings['interval'] * MINUTE_IN_SECONDS : (int) $delay;
+		$delay = null === $delay ? (int) $settings['interval_seconds'] : (int) $delay;
 		wp_schedule_single_event( time() + max( 10, $delay ), self::CRON_HOOK );
 	}
 
 	public static function work() {
 		$settings = self::settings();
 		if ( $settings['paused'] || ! self::key() ) {
+			return;
+		}
+		$models = MAA_Providers::models( $settings['provider'], $settings );
+		if ( ! is_wp_error( $models ) && ! isset( $models[ $settings['model'] ] ) ) {
+			$settings['paused'] = 1;
+			update_option( self::OPTION, $settings, false );
+			wp_clear_scheduled_hook( self::CRON_HOOK );
+			update_option( 'maa_model_notice', 'The selected model is no longer available. Choose another model and resume processing.', false );
 			return;
 		}
 		$backoff = absint( get_option( self::BACKOFF_OPTION, 0 ) );
@@ -364,11 +461,14 @@ final class MAA_Plugin {
 		}
 		$result = self::generate( $id, $missing );
 		if ( is_wp_error( $result ) ) {
-			if ( 'maa_auth' === $result->get_error_code() ) {
+			if ( in_array( $result->get_error_code(), array( 'maa_auth', 'maa_model' ), true ) ) {
 				$settings = self::settings();
 				$settings['paused'] = 1;
 				update_option( self::OPTION, $settings, false );
 				wp_clear_scheduled_hook( self::CRON_HOOK );
+				if ( 'maa_model' === $result->get_error_code() ) {
+					update_option( 'maa_model_notice', 'The selected model is no longer available. Choose another model and resume processing.', false );
+				}
 				self::update_job( $id, array( 'status' => 'error', 'last_error' => $result->get_error_message() ) );
 				return;
 			}
@@ -452,44 +552,12 @@ final class MAA_Plugin {
 			'required' => array( 'alt', 'caption', 'description', 'tags', 'needs_review', 'notes' ),
 			'additionalProperties' => false,
 		);
-		$body = array(
-			'model' => self::settings()['model'],
-			'store' => false,
-			'reasoning' => array( 'effort' => 'none' ),
-			'max_output_tokens' => 350,
-			'input' => array( array( 'role' => 'user', 'content' => array(
-				array( 'type' => 'input_text', 'text' => $prompt ),
-				array( 'type' => 'input_image', 'image_url' => 'data:image/jpeg;base64,' . base64_encode( $bytes ), 'detail' => 'high' ),
-			) ) ),
-			'text' => array( 'format' => array( 'type' => 'json_schema', 'name' => 'media_metadata', 'strict' => true, 'schema' => $schema ) ),
-		);
-		$response = wp_remote_post( 'https://api.openai.com/v1/responses', array(
-			'timeout' => 90,
-			'headers' => array( 'Authorization' => 'Bearer ' . self::key(), 'Content-Type' => 'application/json' ),
-			'body' => wp_json_encode( $body ),
-		) );
-		if ( is_wp_error( $response ) ) {
-			return new WP_Error( 'maa_network', 'API request failed: ' . $response->get_error_message() );
+		$s = self::settings();
+		$result = MAA_Providers::generate( $s['provider'], $s, $s['model'], $prompt, $bytes, $schema );
+		if ( is_wp_error( $result ) ) {
+			return $result;
 		}
-		$code = wp_remote_retrieve_response_code( $response );
-		$data = json_decode( wp_remote_retrieve_body( $response ), true );
-		if ( 200 !== $code || ! is_array( $data ) ) {
-			$message = isset( $data['error']['message'] ) ? sanitize_text_field( $data['error']['message'] ) : 'Unexpected API response.';
-			$error_code = in_array( $code, array( 401, 402, 403 ), true ) ? 'maa_auth' : ( 429 === $code ? 'maa_rate' : 'maa_api' );
-			return new WP_Error( $error_code, 'API HTTP ' . $code . ': ' . $message );
-		}
-		$text = '';
-		foreach ( $data['output'] ?? array() as $item ) {
-			foreach ( $item['content'] ?? array() as $content ) {
-				if ( 'output_text' === ( $content['type'] ?? '' ) ) {
-					$text .= (string) ( $content['text'] ?? '' );
-				}
-			}
-		}
-		$values = json_decode( $text, true );
-		if ( ! is_array( $values ) || ! isset( $values['alt'], $values['tags'] ) || ! is_array( $values['tags'] ) ) {
-			return new WP_Error( 'maa_output', 'The model did not return usable metadata.' );
-		}
+		$values = $result['values'];
 		$tags = array();
 		foreach ( array_slice( $values['tags'], 0, 8 ) as $tag ) {
 			$tag = sanitize_text_field( $tag );
@@ -506,8 +574,8 @@ final class MAA_Plugin {
 				'needs_review' => ! empty( $values['needs_review'] ),
 				'notes' => self::limit( sanitize_text_field( $values['notes'] ?? '' ), 300 ),
 			),
-			'input_tokens' => absint( $data['usage']['input_tokens'] ?? 0 ),
-			'output_tokens' => absint( $data['usage']['output_tokens'] ?? 0 ),
+			'input_tokens' => $result['input_tokens'],
+			'output_tokens' => $result['output_tokens'],
 		);
 	}
 
@@ -649,6 +717,92 @@ final class MAA_Plugin {
 		self::redirect( sprintf( '%d approved and saved; %d still need individual review.', $approved, $remaining ) );
 	}
 
+	private static function model_picker_script( $settings ) {
+		$config = wp_json_encode( array(
+			'url' => admin_url( 'admin-ajax.php' ),
+			'nonce' => wp_create_nonce( 'maa_models' ),
+			'model' => $settings['model'],
+		), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT );
+		$script = <<<'JS'
+<script>
+(() => {
+  const config = __MAA_CONFIG__;
+  const provider = document.getElementById('maa-provider');
+  const model = document.getElementById('maa-model');
+  const filter = document.getElementById('maa-model-filter');
+  const status = document.getElementById('maa-model-status');
+  const refresh = document.getElementById('maa-refresh-models');
+  const custom = document.getElementById('maa-custom-row');
+  const customBase = document.getElementById('maa-custom-base');
+  let selected = config.model;
+  let items = [];
+  let requestId = 0;
+  function showConnection() {
+    document.querySelectorAll('.maa-provider-key').forEach(el => {
+      el.hidden = el.dataset.maaProvider !== provider.value;
+    });
+    custom.hidden = provider.value !== 'custom';
+  }
+  function render() {
+    const recommended = items.filter(item => item.recommended);
+    const visible = filter.value === 'recommended' && recommended.length ? recommended : items;
+    model.replaceChildren(new Option('Choose a model', ''));
+    visible.forEach(item => model.add(new Option(item.label + (item.recommended ? ' ★' : ''), item.id)));
+    const exists = items.some(item => item.id === selected);
+    if (selected && exists && !visible.some(item => item.id === selected)) {
+      model.add(new Option(selected + ' (current selection)', selected));
+    }
+    if (selected && !exists) {
+      const missing = new Option(selected + ' (no longer offered—choose another)', selected);
+      missing.disabled = true;
+      model.add(missing);
+      status.textContent = 'The selected model is no longer offered. Choose another; processing will pause until you save.';
+    }
+    model.value = selected || '';
+  }
+  async function load(force = false) {
+    const id = ++requestId;
+    const key = document.querySelector('[data-maa-key="' + provider.value + '"]');
+    status.textContent = 'Loading provider models…';
+    const body = new URLSearchParams({
+      action: 'maa_models', nonce: config.nonce, provider: provider.value,
+      custom_base: customBase.value, key: key ? key.value : '', refresh: force ? '1' : '0'
+    });
+    try {
+      const response = await fetch(config.url, {method: 'POST', body, credentials: 'same-origin'});
+      const result = await response.json();
+      if (id !== requestId) return;
+      if (!result.success) throw new Error(typeof result.data === 'string' ? result.data : 'Model list unavailable.');
+      items = result.data;
+      status.textContent = items.length + ' models available. Test a saved model before processing.';
+      render();
+    } catch (error) {
+      if (id !== requestId) return;
+      status.textContent = 'Could not refresh models: ' + error.message + ' Existing selection was kept.';
+    }
+  }
+  provider.addEventListener('change', () => {
+    selected = '';
+    items = [];
+    model.replaceChildren(new Option('Choose a model', ''));
+    showConnection();
+    load();
+  });
+  model.addEventListener('change', () => { selected = model.value; });
+  filter.addEventListener('change', render);
+  refresh.addEventListener('click', () => load(true));
+  document.querySelectorAll('[data-maa-key]').forEach(el => el.addEventListener('change', () => {
+    if (el.dataset.maaKey === provider.value) load(true);
+  }));
+  customBase.addEventListener('change', () => { if (provider.value === 'custom') load(true); });
+  showConnection();
+  load();
+})();
+</script>
+JS;
+		echo str_replace( '__MAA_CONFIG__', $config, $script ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+	}
+
 	public static function page() {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			return;
@@ -681,6 +835,10 @@ final class MAA_Plugin {
 		$next = wp_next_scheduled( self::CRON_HOOK );
 		$status = $s['paused'] ? 'Paused' : ( $next ? 'Running' : 'Ready for new uploads' );
 		echo '<p><strong>Status:</strong> ' . esc_html( $status ) . '. Next scheduled run: ' . ( $next ? esc_html( wp_date( 'Y-m-d H:i T', $next ) ) : 'none' ) . '.</p>';
+		$model_notice = (string) get_option( 'maa_model_notice', '' );
+		if ( $model_notice ) {
+			echo '<div class="notice notice-warning"><p>' . esc_html( $model_notice ) . '</p></div>';
+		}
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 		wp_nonce_field( 'maa_control' );
 		echo '<input type="hidden" name="action" value="maa_control">';
@@ -688,17 +846,28 @@ final class MAA_Plugin {
 		echo '<h2>Settings</h2><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
 		wp_nonce_field( 'maa_save' );
 		echo '<input type="hidden" name="action" value="maa_save"><table class="form-table" role="presentation">';
-		echo '<tr><th scope="row"><label for="maa-key">OpenAI API key</label></th><td><input id="maa-key" name="maa[api_key]" type="password" class="regular-text" autocomplete="new-password" placeholder="' . ( self::key() ? 'Key saved; leave blank to keep it' : 'Enter API key' ) . '"><p class="description">Stored on this site only. You may define MAA_OPENAI_API_KEY in wp-config.php instead.</p>';
-		if ( self::key() && ! self::constant_key_active() ) {
-			echo '<label><input type="checkbox" name="maa[delete_key]" value="1"> Remove saved key</label>';
+		echo '<tr><th scope="row"><label for="maa-provider">Provider</label></th><td><select id="maa-provider" name="maa[provider]">';
+		foreach ( MAA_Providers::names() as $value => $label ) {
+			echo '<option value="' . esc_attr( $value ) . '" ' . selected( $s['provider'], $value, false ) . '>' . esc_html( $label ) . '</option>';
 		}
-		echo '</td></tr>';
-		echo '<tr><th scope="row"><label for="maa-model">Vision model</label></th><td><select id="maa-model" name="maa[model]">';
-		foreach ( array( 'gpt-5.4-mini' => 'GPT-5.4 mini (recommended)', 'gpt-5.4-nano' => 'GPT-5.4 nano (lower cost)' ) as $value => $label ) {
-			echo '<option value="' . esc_attr( $value ) . '" ' . selected( $s['model'], $value, false ) . '>' . esc_html( $label ) . '</option>';
+		echo '</select><p class="description">Keys are bound to their named provider; the plugin never guesses a provider from a key.</p></td></tr>';
+		echo '<tr><th scope="row">Provider keys</th><td>';
+		foreach ( MAA_Providers::names() as $value => $label ) {
+			echo '<div class="maa-provider-key" data-maa-provider="' . esc_attr( $value ) . '"><label for="maa-key-' . esc_attr( $value ) . '">' . esc_html( $label ) . ' key</label><br>';
+			if ( 'openai' === $value && self::constant_key_active() ) {
+				echo '<span>Configured with MAA_OPENAI_API_KEY in wp-config.php.</span>';
+			} else {
+				echo '<input id="maa-key-' . esc_attr( $value ) . '" data-maa-key="' . esc_attr( $value ) . '" name="maa[keys][' . esc_attr( $value ) . ']" type="password" class="regular-text" autocomplete="new-password" placeholder="' . ( MAA_Providers::key( $value ) ? 'Key saved; leave blank to keep it' : 'Enter key' ) . '">';
+				if ( MAA_Providers::key( $value ) ) {
+					echo ' <label><input type="checkbox" name="maa[delete_keys][' . esc_attr( $value ) . ']" value="1"> Remove saved key</label>';
+				}
+			}
+			echo '</div>';
 		}
-		echo '</select><p class="description">Model is sent to the OpenAI Responses API. Provider charges apply.</p></td></tr>';
-		echo '<tr><th scope="row"><label for="maa-interval">Minutes between images</label></th><td><input id="maa-interval" type="number" min="1" max="60" name="maa[interval]" value="' . esc_attr( $s['interval'] ) . '"><p class="description">WP-Cron runs when the site receives visits; use a server cron for a reliable schedule on quiet sites.</p></td></tr>';
+		echo '<p class="description">Keys stay on this server and are sent only to the selected provider.</p></td></tr>';
+		echo '<tr id="maa-custom-row"><th scope="row"><label for="maa-custom-base">Custom API base URL</label></th><td><input id="maa-custom-base" name="maa[custom_base]" type="url" class="regular-text" value="' . esc_attr( $s['custom_base'] ) . '" placeholder="https://example.com/v1"><p class="description">Public HTTPS OpenAI-compatible Chat Completions endpoint; model catalog at /models.</p></td></tr>';
+		echo '<tr><th scope="row"><label for="maa-model">Vision model</label></th><td><select id="maa-model-filter"><option value="recommended">Recommended for image metadata</option><option value="all">All available model candidates</option></select> <button id="maa-refresh-models" type="button" class="button">Refresh models</button><br><select id="maa-model" name="maa[model]"><option value="' . esc_attr( $s['model'] ) . '">' . esc_html( $s['model'] ? $s['model'] . ' (checking availability)' : 'Choose a model' ) . '</option></select><p id="maa-model-status" class="description" role="status">Loading provider models…</p><p class="description">Save settings before testing. A model-list entry does not guarantee image and JSON support.</p></td></tr>';
+		echo '<tr><th scope="row"><label for="maa-interval">Time between images</label></th><td><input id="maa-interval" type="number" min="30" max="3600" step="30" name="maa[interval_seconds]" value="' . esc_attr( $s['interval_seconds'] ) . '"> seconds <p class="description">Default 60 seconds; choose 30-second steps up to 60 minutes. WP-Cron runs when the site receives visits, so actual timing may be later. One image is processed per run.</p></td></tr>';
 		echo '<tr><th scope="row">Fields to fill when empty</th><td>';
 		foreach ( array( 'alt' => 'Alternative text', 'caption' => 'Caption', 'description' => 'Description', 'tags' => 'Media tags' ) as $field => $label ) {
 			echo '<label style="display:block"><input type="checkbox" name="maa[' . esc_attr( $field ) . ']" value="1" ' . checked( $s[ $field ], 1, false ) . '> ' . esc_html( $label ) . '</label>';
@@ -706,6 +875,10 @@ final class MAA_Plugin {
 		echo '<p class="description">Media tags use this plugin’s attachment taxonomy, separate from post tags.</p></td></tr>';
 		echo '<tr><th scope="row">Approval</th><td><label><input type="checkbox" name="maa[auto_apply]" value="1" ' . checked( $s['auto_apply'], 1, false ) . '> Automatically save straightforward suggestions into empty fields</label><p class="description">Uncheck to review every suggestion first. Complex, unclear, functional and possibly decorative images always require review.</p></td></tr>';
 		echo '</table><p><button class="button button-primary" type="submit">Save settings</button></p></form>';
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		wp_nonce_field( 'maa_test_model' );
+		echo '<input type="hidden" name="action" value="maa_test_model"><button class="button" type="submit">Test saved model on one image</button> <span class="description">Sends a preview to the provider; does not save metadata.</span></form>';
+		self::model_picker_script( $s );
 		echo '<h2>Images</h2><p>';
 		foreach ( array( 'review' => 'Review', 'done' => 'Saved', 'error' => 'Failed', 'pending' => 'Pending', 'skipped' => 'Skipped', 'restored' => 'Restored' ) as $value => $label ) {
 			echo '<a class="button ' . ( $filter === $value ? 'button-primary' : '' ) . '" href="' . esc_url( add_query_arg( array( 'page' => 'maa-review', 'status' => $value ), admin_url( 'upload.php' ) ) ) . '">' . esc_html( $label ) . '</a> ';

@@ -9,7 +9,7 @@ A standalone WordPress plugin that fills missing image metadata over time. It ne
 - A count badge appears beside **Media → Image Review** when suggestions require human review. The count has a screen-reader label.
 - Review cards have checkboxes and a select-all control for the current page, so administrators can approve up to 20 selected suggestions at once. Empty suggested alt text requires individual review.
 - Prioritizes newly uploaded images while the existing library is still processing.
-- Generates alternative text, caption, description, and separate **Media Tags** with one OpenAI vision request per image.
+- Generates alternative text, caption, description, and separate **Media Tags** with one vision request per image. Choose a direct OpenAI, Claude, or Gemini connection, OpenRouter, or a custom OpenAI-compatible endpoint.
 - Media Tags stay in WordPress administration and are not exposed through a public REST taxonomy endpoint.
 - Writes only to empty fields. Existing metadata is never overwritten by the worker.
 - Sends uncertain images (charts, diagrams, text-heavy images, functional icons, possibly decorative images) to an accessible review screen. Administrators decide whether a decorative image should have empty alt text.
@@ -21,14 +21,16 @@ A standalone WordPress plugin that fills missing image metadata over time. It ne
 
 1. Download `media-accessibility-assistant.zip` from the [latest release](https://github.com/jcjason12108-alt/Media-Accessibility-Assistant/releases/latest).
 2. In WordPress, open **Plugins → Add New → Upload Plugin**, upload the ZIP, and activate.
-3. Open **Media → Image Review**. Enter an OpenAI API key and choose the model, interval, fields, and approval mode. The key is saved in a non-autoloaded WordPress option and is never displayed again. Alternatively, define `MAA_OPENAI_API_KEY` in `wp-config.php`.
+3. Open **Media → Image Review**. Choose a provider, enter its API key, choose a model, interval, fields, and approval mode. Keys are saved in non-autoloaded WordPress options and are never displayed again. Alternatively, define `MAA_OPENAI_API_KEY` in `wp-config.php` for the OpenAI connection.
 4. Select **Start / Resume**. The plugin begins scanning the existing library and then continues with new uploads. It stops scheduling work after the backlog is complete and remains ready for new uploads.
 
-The default model is **GPT-5.4 mini**. **GPT-5.4 nano** is available as a lower-cost option. The API key is only sent from the server to `https://api.openai.com/v1/responses`. Each request sends a temporary JPEG preview at most 1024 pixels on either side, the image title, and the title of a published parent post when available. The temporary preview is deleted after the request is built. The plugin does not send draft or private post content. OpenAI usage is billed separately from WordPress and ChatGPT.
+The default connection is **OpenAI** with **GPT-5.4 mini**. Each connection has its own key. The selected provider's model catalog is refreshed every six hours or on demand, and the picker defaults to curated image-metadata candidates. A test button sends one image preview without saving any metadata. If the selected model disappears from a successfully refreshed catalog, the queue pauses and the dashboard asks for a new selection. The plugin never silently switches models. A custom connection must use a public HTTPS OpenAI-compatible Chat Completions API with `/models` and `/chat/completions` under its base URL.
+
+Each request sends a temporary JPEG preview at most 1024 pixels on either side, the image title, and the title of a published parent post when available. The temporary preview is deleted after the request is built. The plugin does not send draft or private post content. Provider billing and data practices vary; OpenAI's complimentary tokens apply only to eligible direct OpenAI API calls.
 
 ## Scheduling
 
-The default interval is five minutes. WordPress's built-in WP-Cron is traffic-driven: if the site receives no visits, processing may run late. For predictable timing on a quiet site, set up a server cron to invoke `wp-cron.php` at least once per minute, and configure WordPress cron according to your host's instructions. The plugin does not change global cron settings.
+The default interval is one minute. The setting accepts 30-second steps from 30 seconds to 60 minutes. Existing installations at the old five-minute default move to one minute on upgrade; other chosen intervals are preserved. Each run still processes one image. WordPress's built-in WP-Cron is traffic-driven: if the site receives no visits, processing may run late. For predictable 30-second timing on a quiet site, a server cron or equivalent scheduler must invoke `wp-cron.php` at least every 30 seconds. The plugin does not change global cron settings.
 
 ## Updates
 
@@ -48,6 +50,7 @@ Alt text should communicate an image's purpose in its page context. AI suggestio
 
 - Only administrators can change settings or approve suggestions. All actions use WordPress nonces.
 - The API key never appears in the review page HTML or GitHub repository.
+- A key is used only with its explicitly selected provider. Custom endpoints must be public HTTPS URLs and are checked by WordPress's safe HTTP client.
 - The queue and change snapshots are stored in a dedicated database table.
 - Deactivation cancels scheduled work. Reactivation preserves settings, queued jobs, and saved metadata.
 - This plugin adds only its own settings, queue, and media-tag taxonomy. It does not change other plugin, theme, media, or WordPress settings.

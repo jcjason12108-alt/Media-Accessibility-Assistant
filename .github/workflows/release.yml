@@ -17,16 +17,19 @@ jobs:
         with:
           php-version: '8.2'
       - name: Lint plugin
-        run: php -l media-accessibility-assistant.php
+        run: |
+          php -l media-accessibility-assistant.php
+          php -l maa-providers.php
       - name: Package plugin
         run: |
           mkdir -p build/media-accessibility-assistant
-          cp media-accessibility-assistant.php README.md build/media-accessibility-assistant/
+          cp media-accessibility-assistant.php maa-providers.php README.md build/media-accessibility-assistant/
           cd build
           zip -r ../media-accessibility-assistant.zip media-accessibility-assistant
       - name: Verify install path in release ZIP
         run: |
           unzip -Z1 media-accessibility-assistant.zip | grep -Fxq 'media-accessibility-assistant/media-accessibility-assistant.php'
+          unzip -Z1 media-accessibility-assistant.zip | grep -Fxq 'media-accessibility-assistant/maa-providers.php'
           test "$(unzip -Z1 media-accessibility-assistant.zip | cut -d/ -f1 | sort -u)" = 'media-accessibility-assistant'
       - name: Publish release asset
         env:
