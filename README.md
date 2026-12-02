@@ -5,6 +5,7 @@ A standalone WordPress plugin that fills missing image metadata over time. It ne
 ## What it does
 
 - Scans existing image attachments in batches, one image per scheduled run. Formats the site's WordPress image editor cannot open are shown as failures for review.
+- The dashboard shows the full image count, how many have been scanned into the rolling queue, and how many have yet to be queued. The pending count is only the current queue, not the whole library.
 - Prioritizes newly uploaded images while the existing library is still processing.
 - Generates alternative text, caption, description, and separate **Media Tags** with one OpenAI vision request per image.
 - Writes only to empty fields. Existing metadata is never overwritten by the worker.

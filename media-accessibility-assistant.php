@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Media Accessibility Assistant
  * Description: Paces AI metadata updates for existing and newly uploaded images, with accessibility review and no file or URL changes.
- * Version: 1.0.1
+ * Version: 1.0.2
  * Requires at least: 6.3
  * Requires PHP: 7.4
  * Author: Jason Cox
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class MAA_Plugin {
-	const VERSION = '1.0.1';
+	const VERSION = '1.0.2';
 	const REPO = 'jcjason12108-alt/Media-Accessibility-Assistant';
 	const OPTION = 'maa_settings';
 	const KEY_OPTION = 'maa_openai_key';
@@ -180,7 +180,11 @@ final class MAA_Plugin {
 			}
 			$settings['paused'] = 0;
 			update_option( self::OPTION, $settings, false );
-			self::scan_batch();
+			global $wpdb;
+			$pending = (int) $wpdb->get_var( "SELECT COUNT(*) FROM " . self::table() . " WHERE status='pending'" );
+			if ( ! $pending ) {
+				self::scan_batch();
+			}
 			self::schedule( 10 );
 			self::redirect( 'Processing started. New uploads are included.' );
 		}
@@ -615,6 +619,11 @@ final class MAA_Plugin {
 		$table = self::table();
 		$counts = $wpdb->get_results( "SELECT status, COUNT(*) AS total FROM $table GROUP BY status", OBJECT_K );
 		$count = static function( $name ) use ( $counts ) { return isset( $counts[ $name ] ) ? (int) $counts[ $name ]->total : 0; };
+		$cursor = absint( get_option( self::CURSOR_OPTION, 0 ) );
+		$image_where = "post_type='attachment' AND post_status='inherit' AND post_mime_type LIKE 'image/%'";
+		$total_images = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE $image_where" );
+		$scanned_images = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE $image_where AND ID <= %d", $cursor ) );
+		$unscanned_images = max( 0, $total_images - $scanned_images );
 		$filter = isset( $_GET['status'] ) ? sanitize_key( wp_unslash( $_GET['status'] ) ) : 'review';
 		if ( ! in_array( $filter, array( 'review', 'done', 'error', 'pending', 'skipped', 'restored' ), true ) ) {
 			$filter = 'review';
@@ -628,7 +637,8 @@ final class MAA_Plugin {
 			echo '<div class="notice notice-info"><p>' . esc_html( $notice ) . '</p></div>';
 		}
 		echo '<p>Processes one image per scheduled run. Existing media values, file names, files, URLs, and post links are never replaced by the worker. Images needing human judgment stay in Review.</p>';
-		echo '<p><strong>Queue:</strong> ' . esc_html( $count( 'pending' ) ) . ' pending · ' . esc_html( $count( 'review' ) ) . ' review · ' . esc_html( $count( 'done' ) ) . ' saved · ' . esc_html( $count( 'error' ) ) . ' failed · ' . esc_html( $count( 'skipped' ) ) . ' skipped. Scan ' . ( get_option( self::SCAN_DONE_OPTION ) ? 'complete' : 'in progress' ) . '.</p>';
+		echo '<p><strong>Library scan:</strong> ' . esc_html( $scanned_images ) . ' of ' . esc_html( $total_images ) . ' current images scanned; ' . esc_html( $unscanned_images ) . ' remain to be added to the queue. More are queued automatically as the current pending set runs out.</p>';
+		echo '<p><strong>Current queue:</strong> ' . esc_html( $count( 'pending' ) ) . ' pending · ' . esc_html( $count( 'review' ) ) . ' review · ' . esc_html( $count( 'done' ) ) . ' saved · ' . esc_html( $count( 'error' ) ) . ' failed · ' . esc_html( $count( 'skipped' ) ) . ' skipped. Scan ' . ( get_option( self::SCAN_DONE_OPTION ) ? 'complete' : 'in progress' ) . '.</p>';
 		$next = wp_next_scheduled( self::CRON_HOOK );
 		$status = $s['paused'] ? 'Paused' : ( $next ? 'Running' : 'Ready for new uploads' );
 		echo '<p><strong>Status:</strong> ' . esc_html( $status ) . '. Next scheduled run: ' . ( $next ? esc_html( wp_date( 'Y-m-d H:i T', $next ) ) : 'none' ) . '.</p>';
