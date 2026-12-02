@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Media Accessibility Assistant
  * Description: Paces AI metadata updates for existing and newly uploaded images, with accessibility review and no file or URL changes.
- * Version: 1.0.6
+ * Version: 1.0.7
  * Requires at least: 6.3
  * Requires PHP: 7.4
  * Author: Jason Cox
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class MAA_Plugin {
-	const VERSION = '1.0.6';
+	const VERSION = '1.0.7';
 	const REPO = 'jcjason12108-alt/Media-Accessibility-Assistant';
 	const OPTION = 'maa_settings';
 	const KEY_OPTION = 'maa_openai_key';
@@ -33,10 +33,13 @@ final class MAA_Plugin {
 		add_action( 'admin_post_maa_control', array( __CLASS__, 'control' ) );
 		add_action( 'admin_post_maa_review', array( __CLASS__, 'review' ) );
 		add_action( 'admin_post_maa_bulk_review', array( __CLASS__, 'bulk_review' ) );
+		add_action( 'admin_post_maa_check_updates', array( __CLASS__, 'check_updates' ) );
+		add_action( 'admin_notices', array( __CLASS__, 'update_check_notice' ) );
 		add_action( 'add_attachment', array( __CLASS__, 'new_attachment' ) );
 		add_action( self::CRON_HOOK, array( __CLASS__, 'work' ) );
 		add_filter( 'update_plugins_github.com', array( __CLASS__, 'github_update' ), 10, 4 );
 		add_filter( 'plugins_api', array( __CLASS__, 'plugin_info' ), 20, 3 );
+		add_filter( 'plugin_action_links_' . plugin_basename( __FILE__ ), array( __CLASS__, 'plugin_action_links' ) );
 	}
 
 	private static function table() {
@@ -790,6 +793,48 @@ final class MAA_Plugin {
 			}
 		}
 		return '';
+	}
+
+	public static function plugin_action_links( $links ) {
+		$url = wp_nonce_url( admin_url( 'admin-post.php?action=maa_check_updates' ), 'maa_check_updates' );
+		$links['maa_check_updates'] = '<a href="' . esc_url( $url ) . '">Check for updates</a>';
+		return $links;
+	}
+
+	public static function check_updates() {
+		self::require_admin( 'maa_check_updates' );
+		delete_transient( 'maa_github_release' );
+		$release = self::release();
+		$version = ltrim( $release['tag_name'] ?? '', 'v' );
+		$status = 'error';
+		if ( $version && self::release_package( $release ) ) {
+			delete_site_transient( 'update_plugins' );
+			wp_update_plugins();
+			$updates = get_site_transient( 'update_plugins' );
+			if ( version_compare( $version, self::VERSION, '>' ) ) {
+				$status = is_object( $updates ) && isset( $updates->response[ plugin_basename( __FILE__ ) ] ) ? 'available' : 'error';
+			} else {
+				$status = 'latest';
+			}
+		}
+		wp_safe_redirect( add_query_arg( 'maa_update_check', $status, admin_url( 'plugins.php' ) ) );
+		exit;
+	}
+
+	public static function update_check_notice() {
+		global $pagenow;
+		if ( 'plugins.php' !== $pagenow || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$status = isset( $_GET['maa_update_check'] ) ? sanitize_key( wp_unslash( $_GET['maa_update_check'] ) ) : '';
+		$messages = array(
+			'available' => 'A Media Accessibility Assistant update is available. Use the Update now link below.',
+			'latest' => 'Media Accessibility Assistant is up to date (version ' . self::VERSION . ').',
+			'error' => 'Could not confirm the latest Media Accessibility Assistant release. Please try again later.',
+		);
+		if ( isset( $messages[ $status ] ) ) {
+			echo '<div class="notice notice-info is-dismissible"><p>' . esc_html( $messages[ $status ] ) . '</p></div>';
+		}
 	}
 
 	public static function github_update( $update, $plugin_data, $plugin_file, $locales ) {

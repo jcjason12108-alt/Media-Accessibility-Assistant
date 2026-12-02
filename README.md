@@ -33,6 +33,8 @@ The default interval is five minutes. WordPress's built-in WP-Cron is traffic-dr
 
 The `Update URI` plugin header points to this repository. WordPress checks the latest public GitHub release and downloads its `media-accessibility-assistant.zip` asset when a newer version is available. Enable **auto-updates** for this plugin in WordPress's Plugins screen if you want unattended code updates. The updater does not touch attachments or metadata.
 
+The plugin's row on **Plugins** includes **Check for updates**. It refreshes the GitHub release and WordPress update check, then shows whether an update is available. Checking does not install anything.
+
 The ZIP always installs under `wp-content/plugins/media-accessibility-assistant/`. If an earlier copy was installed under a different folder name, install the release ZIP and activate the canonical copy before using auto-updates. Settings and queued jobs are preserved on deactivation and reactivation.
 
 ## Accessibility notes
